@@ -1,0 +1,19 @@
+{
+  "name": "mark-heatmap-workbench",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.build.json",
+    "test": "node ./node_modules/typescript/bin/tsc -p tsconfig.json && node --test .compiled/tests/operator/*.test.js .compiled/tests/workflow/*.test.js",
+    "start": "node dist/transport/main.js",
+    "accept": "node .compiled/tests/workflow/accept.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.13",
+    "typescript": "5.9.3"
+  }
+}

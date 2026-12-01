@@ -1,0 +1,31 @@
+{
+  "id": "desk",
+  "revision": 1,
+  "width": 16,
+  "height": 12,
+  "maxShift": 3,
+  "rule": {
+    "minCoverage": 0.75,
+    "clearBelow": 0.2,
+    "markAbove": 0.55,
+    "singleMargin": 0.4
+  },
+  "questions": [
+    {
+      "id": "q1",
+      "maxMarks": 1,
+      "choices": [
+        { "id": "A", "core": { "x0": 2, "y0": 2, "x1": 4, "y1": 4 }, "border": 1 },
+        { "id": "B", "core": { "x0": 10, "y0": 2, "x1": 12, "y1": 4 }, "border": 1 }
+      ]
+    },
+    {
+      "id": "q2",
+      "maxMarks": 2,
+      "choices": [
+        { "id": "C", "core": { "x0": 2, "y0": 8, "x1": 4, "y1": 10 }, "border": 1 },
+        { "id": "D", "core": { "x0": 10, "y0": 8, "x1": 12, "y1": 10 }, "border": 1 }
+      ]
+    }
+  ]
+}
