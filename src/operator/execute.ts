@@ -56,7 +56,7 @@ function choosePlan(page: Page, data: PageGeometry, request: KernelRequest, budg
     available.push({ kernel: "integral", scratchBytes: data.integralBytes, reservedVisits: data.integralVisits });
   }
   if (request === "auto" || request === "striped") {
-    const stripes = planStripes(page, data, budget.scratchBytes);
+    const stripes = planStripes(page.width, page.height, data, budget.scratchBytes);
     if (stripes) {
       available.push({
         kernel: "striped",

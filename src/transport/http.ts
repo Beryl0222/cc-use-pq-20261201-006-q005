@@ -137,6 +137,9 @@ async function route(request: IncomingMessage, service: Workbench): Promise<Repl
   if (request.method === "GET" && collection === "runs" && segment === "reviews" && count === 4) {
     return queue(url, service, key);
   }
+  if (request.method === "GET" && collection === "calibration-runs" && segment === "pages" && count === 5) {
+    return reply(service.calibrationPage(key, item));
+  }
   noQuery(url);
   if (request.method === "POST" && count === 2) {
     switch (collection) {
@@ -156,6 +159,16 @@ async function route(request: IncomingMessage, service: Workbench): Promise<Repl
         return registered(service.submitReview(await body(request, false)));
       case "profiles":
         return reply(service.profile(await body(request, false)));
+      case "calibrations":
+        return registered(service.registerCalibration(await body(request, false)));
+      case "calibration-qualifications":
+        return registered(service.verifyCalibration(await body(request, false)));
+      case "calibration-activations":
+        return registered(service.activateCalibration(await body(request, false)));
+      case "calibration-runs":
+        return registered(service.submitCalibrationRun(await body(request, false)));
+      case "calibration-replays":
+        return reply(service.replayCalibration(await body(request, false)));
     }
   }
   if (request.method === "GET") {
@@ -164,6 +177,9 @@ async function route(request: IncomingMessage, service: Workbench): Promise<Repl
     }
     if (collection === "runs" && segment === "pages" && count === 5) {
       return reply(service.page(key, item));
+    }
+    if (collection === "calibration-runs" && count === 3) {
+      return reply(service.calibrationRun(key));
     }
     if (count === 3) {
       switch (collection) {

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.build.json",
-    "test": "node ./node_modules/typescript/bin/tsc -p tsconfig.json && node --test .compiled/tests/operator/*.test.js .compiled/tests/workflow/*.test.js",
+    "test": "node ./node_modules/typescript/bin/tsc -p tsconfig.json && node --test .compiled/tests/operator/*.test.js .compiled/tests/workflow/*.test.js .compiled/tests/calibration/*.test.js",
     "start": "node dist/transport/main.js",
     "accept": "node .compiled/tests/workflow/accept.js"
   },

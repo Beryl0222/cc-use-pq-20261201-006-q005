@@ -1,4 +1,4 @@
-import { ContractError, conflict, digest, id, missing, object } from "../contract.js";
+import { ContractError, conflict, digest, id, missing, object, reject } from "../contract.js";
 import { DEFAULT_BUDGET, readKernel } from "../operator/execute.js";
 import type { Budget } from "../operator/execute.js";
 import { layoutKey, readLayout, readRef } from "../operator/layout.js";
@@ -16,6 +16,21 @@ import { replayRun } from "./replay.js";
 import { checkReview, readReview, reviewKey, reviewQueue } from "./review.js";
 import type { ReviewInput } from "./review.js";
 import { GENESIS, Journal } from "./journal.js";
+import { buildCalibration } from "../calibration/bundle.js";
+import type { CalibrationBundle } from "../calibration/bundle.js";
+import { qualifyCalibration } from "../calibration/validate.js";
+import type { CalibrationQualification } from "../calibration/validate.js";
+import { CalibrationStore } from "../calibration/store.js";
+import type { CalibrationActivation } from "../calibration/store.js";
+import { readCalibrationRequest } from "../calibration/types.js";
+import type { CalibrationRequest } from "../calibration/types.js";
+import {
+  calibrationHeader,
+  executeCalibrationBatch,
+  readCalibrationRun,
+} from "../calibration/runner.js";
+import type { CalibrationRunHeader, CalibrationRunRequest } from "../calibration/runner.js";
+import { replayCalibrationRun } from "../calibration/replay.js";
 
 interface RegisteredSuite {
   suite: Suite;
@@ -28,7 +43,11 @@ type Event =
   | { type: "qualification"; report: Qualification }
   | { type: "release"; release: Release }
   | { type: "run"; run: Run }
-  | { type: "review"; review: ReviewInput };
+  | { type: "review"; review: ReviewInput }
+  | { type: "calibration_bundle"; bundle: CalibrationBundle }
+  | { type: "calibration_qualification"; report: CalibrationQualification }
+  | { type: "calibration_activation"; activation: CalibrationActivation }
+  | { type: "calibration_run"; run: CalibrationRunHeader };
 
 interface Change<T> {
   result: T;
@@ -44,6 +63,10 @@ export class Workbench {
   private readonly releases = new Map<string, Release[]>();
   private readonly runs = new Map<string, Run>();
   private readonly reviews = new Map<string, Map<string, ReviewInput>>();
+  private readonly calibrationStore = new CalibrationStore();
+  private readonly calibrationRuns = new Map<string, CalibrationRunHeader>();
+  /** 登记请求的原始标定材料，供同进程独立验证使用；事件日志保留完整校准包与来源摘要。 */
+  private readonly pendingCalibrationMaterial = new Map<string, CalibrationRequest>();
   private readonly journal: Journal<Event>;
   private readonly budget: Readonly<Budget>;
   private index = 0;
@@ -145,8 +168,46 @@ export class Workbench {
         this.reviews.set(review.run, entries);
         return;
       }
+      case "calibration_bundle":
+      case "calibration_qualification":
+      case "calibration_activation":
+      case "calibration_run":
+        this.applyCalibration(event);
+        return;
       default:
         this.broken("无法识别记录类型");
+    }
+  }
+
+  private applyCalibration(event: Event): void {
+    switch (event.type) {
+      case "calibration_bundle":
+        this.calibrationStore.registerBundle(event.bundle);
+        return;
+      case "calibration_qualification":
+        this.calibrationStore.registerQualification(event.report);
+        return;
+      case "calibration_activation": {
+        const history = this.calibrationStore.activationHistory(event.activation.shading);
+        if (history.some(item => item.calibrationDigest === event.activation.calibrationDigest
+          && item.certificate === event.activation.certificate)) {
+          return;
+        }
+        this.calibrationStore.activations.set(
+          event.activation.shading,
+          [...history, event.activation],
+        );
+        return;
+      }
+      case "calibration_run": {
+        if (this.calibrationRuns.has(event.run.id)) {
+          this.broken("双通道批次重复入账");
+        }
+        this.calibrationRuns.set(event.run.id, event.run);
+        return;
+      }
+      default:
+        this.broken("无法识别校准记录类型");
     }
   }
 
@@ -354,5 +415,148 @@ export class Workbench {
       missing("未找到该批次的页面证据");
     }
     return structuredClone(result);
+  }
+
+  registerCalibration(value: unknown): Registration<CalibrationBundle> {
+    const envelope = object(value, "calibration", ["calibration"]);
+    const request: CalibrationRequest = readCalibrationRequest(envelope.calibration);
+    return this.transact(() => {
+      const bundle = buildCalibration(request);
+      const current = this.calibrationStore.bundles.get(bundle.digest);
+      if (current) {
+        return { result: { data: current, replay: true as boolean } };
+      }
+      const sameId = [...this.calibrationStore.bundles.values()].find(item => item.id === bundle.id);
+      if (sameId) {
+        conflict("校准标识已经指向其他内容");
+      }
+      this.calibrationStore.registerBundle(bundle);
+      this.pendingCalibrationMaterial.set(bundle.digest, request);
+      return { result: { data: bundle, replay: false as boolean }, event: { type: "calibration_bundle", bundle } };
+    });
+  }
+
+  verifyCalibration(value: unknown): Registration<CalibrationQualification> {
+    const envelope = object(value, "calibrationQualification", ["calibrationQualification"]);
+    const row = object(envelope.calibrationQualification, "calibrationQualification", ["calibrationDigest"]);
+    const calibrationDigest = typeof row.calibrationDigest === "string" ? row.calibrationDigest
+      : reject("calibrationDigest 应为摘要字符串");
+    return this.transact(() => {
+      const bundle = this.calibrationStore.requireBundle(calibrationDigest);
+      const layout = getLayout(this.layouts, bundle.layout);
+      const request = this.calibrationMaterial(bundle);
+      const report = qualifyCalibration(layout, bundle, request.material.validation);
+      const current = this.calibrationStore.qualifications.get(report.certificate);
+      if (current) {
+        return { result: { data: current, replay: true as boolean } };
+      }
+      this.calibrationStore.registerQualification(report);
+      return {
+        result: { data: report, replay: false as boolean },
+        event: { type: "calibration_qualification", report },
+      };
+    });
+  }
+
+  /** 重建拟合资料入口：校准包内只留存摘要与页 id，原始材料由调用方在登记时提供。 */
+  private calibrationMaterial(bundle: CalibrationBundle): CalibrationRequest {
+    const pending = this.pendingCalibrationMaterial.get(bundle.digest);
+    if (!pending) {
+      missing("该校准的原始标定材料不在当前进程，请重新登记校准资料");
+    }
+    return pending;
+  }
+
+  activateCalibration(value: unknown): Registration<CalibrationActivation> {
+    const envelope = object(value, "calibrationActivation", ["calibrationActivation"]);
+    const row = object(envelope.calibrationActivation, "calibrationActivation", ["certificate"]);
+    const certificate = typeof row.certificate === "string" ? row.certificate
+      : reject("certificate 应为摘要字符串");
+    return this.transact(() => {
+      const when = new Date().toISOString();
+      const activation = this.calibrationStore.activate(certificate, when);
+      const history = this.calibrationStore.activationHistory(activation.shading);
+      const existing = history.find(item => item.certificate === certificate
+        && item.calibrationDigest === activation.calibrationDigest);
+      if (existing && history[history.length - 1] !== existing) {
+        return { result: { data: existing, replay: true as boolean } };
+      }
+      return {
+        result: { data: activation, replay: false as boolean },
+        event: { type: "calibration_activation", activation },
+      };
+    });
+  }
+
+  calibration(shading: string): CalibrationBundle | null {
+    this.refresh();
+    const bundle = this.calibrationStore.activeFor(id(shading, "shading"));
+    return bundle ? structuredClone(bundle) : null;
+  }
+
+  submitCalibrationRun(value: unknown): Registration<Omit<CalibrationRunHeader, "pages">> {
+    const envelope = object(value, "calibrationRun", ["calibrationRun"]);
+    const request: CalibrationRunRequest = readCalibrationRun(envelope.calibrationRun);
+    const fingerprint = digest(request);
+    return this.transact(() => {
+      const prior = this.calibrationRuns.get(request.id);
+      if (prior) {
+        if (prior.inputDigest !== fingerprint) {
+          conflict("双通道批次标识已经绑定其他输入");
+        }
+        return { result: { data: calibrationHeader(prior), replay: true as boolean } };
+      }
+      if (request.calibration === null) {
+        reject("在线双通道批次须指定已激活的背景校准");
+      }
+      const layout = getLayout(this.layouts, request.target);
+      const bundle = this.calibrationStore.activeFor(request.pages[0].shading);
+      if (!bundle || bundle.id !== request.calibration) {
+        missing("该底纹没有匹配的已激活背景校准");
+      }
+      if (bundle.layout.id !== layout.id || bundle.layout.revision !== layout.revision) {
+        conflict("背景校准绑定的版式修订与批次版式不一致");
+      }
+      const run = executeCalibrationBatch(request, layout, bundle, this.budget);
+      return {
+        result: { data: calibrationHeader(run), replay: false as boolean },
+        event: { type: "calibration_run", run },
+      };
+    });
+  }
+
+  calibrationRun(runId: string): Omit<CalibrationRunHeader, "pages"> {
+    this.refresh();
+    const run = this.calibrationRuns.get(id(runId, "run"));
+    if (!run) {
+      missing("未找到该双通道批次");
+    }
+    return structuredClone(calibrationHeader(run));
+  }
+
+  calibrationPage(runId: string, pageId: string) {
+    this.refresh();
+    const safePageId = id(pageId, "page");
+    const run = this.calibrationRuns.get(id(runId, "run"));
+    const page = run?.pages.find(item => item.id === safePageId);
+    if (!run || !page) {
+      missing("未找到该双通道批次的页面证据");
+    }
+    return structuredClone(page);
+  }
+
+  replayCalibration(value: unknown) {
+    const envelope = object(value, "calibrationRun", ["calibrationRun"]);
+    const request: CalibrationRunRequest = readCalibrationRun(envelope.calibrationRun);
+    this.refresh();
+    const prior = this.calibrationRuns.get(request.id);
+    if (!prior) {
+      missing("未找到该双通道批次");
+    }
+    const layout = getLayout(this.layouts, prior.layout);
+    const bundle = prior.calibrationDigest
+      ? this.calibrationStore.requireBundle(prior.calibrationDigest)
+      : null;
+    return replayCalibrationRun(prior, request, layout, bundle);
   }
 }

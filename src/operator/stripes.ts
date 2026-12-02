@@ -2,7 +2,6 @@ import type { PageGeometry, Window } from "./geometry.js";
 import { allocateTable, populateTable, tableBox } from "./kernels.js";
 import type { Pool, Tables, WindowPool } from "./kernels.js";
 import type { Page, Rect } from "./layout.js";
-
 export interface StripePlan {
   rows: number;
   visits: number;
@@ -15,14 +14,19 @@ function intersectsRows(rect: Rect): boolean {
   return rect.x0 < rect.x1 && rect.y0 < rect.y1;
 }
 
-export function planStripes(page: Page, data: PageGeometry, scratch: number): StripePlan | null {
-  const rowBytes = (page.width + 1) * 12;
-  const rows = Math.min(page.height, STRIPE_ROW_LIMIT, Math.floor(scratch / rowBytes) - 1);
+export function planStripes(
+  width: number,
+  height: number,
+  data: PageGeometry,
+  scratch: number,
+): StripePlan | null {
+  const rowBytes = (width + 1) * 12;
+  const rows = Math.min(height, STRIPE_ROW_LIMIT, Math.floor(scratch / rowBytes) - 1);
   if (rows < 1) {
     return null;
   }
   // 使用差分计数估计覆盖条带数，不按每个窗口逐条带生成计划。
-  const stripeCount = Math.ceil(page.height / rows);
+  const stripeCount = Math.ceil(height / rows);
   const coverage = new Int32Array(stripeCount + 1);
   let visits = 0;
   for (const question of data.windows) {
@@ -42,10 +46,10 @@ export function planStripes(page: Page, data: PageGeometry, scratch: number): St
   for (let stripe = 0; stripe < stripeCount; stripe++) {
     active += coverage[stripe];
     if (active) {
-      rowsToPopulate += Math.min(rows, page.height - stripe * rows);
+      rowsToPopulate += Math.min(rows, height - stripe * rows);
     }
   }
-  return { rows, visits: visits + rowsToPopulate * page.width, bytes: (rows + 1) * rowBytes };
+  return { rows, visits: visits + rowsToPopulate * width, bytes: (rows + 1) * rowBytes };
 }
 
 interface Accumulator {
